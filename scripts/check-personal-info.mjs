@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Scan a directory tree for personal information that should not be committed:
+// Scan for personal information that should not be committed:
 //   - OS user home paths that contain a real user name (Windows / macOS / Linux)
 //   - e-mail addresses (except GitHub noreply and reserved example domains)
 //   - Japanese phone numbers
@@ -11,9 +11,15 @@
 //
 // Add "privacy-check:allow" to a line to exempt it.
 //
-// Usage: node scripts/check-personal-info.mjs [root-dir]
+// Usage:
+//   node scripts/check-personal-info.mjs [root-dir]
+//       Scan every text file under root-dir (default: current directory).
+//   node scripts/check-personal-info.mjs --range <git-rev-list-args...>
+//       Scan only the lines ADDED by the given commits (used by pre-push), e.g.
+//       --range origin/main..HEAD   or   --range HEAD --not --remotes=origin
 // Exit code: 0 = clean, 1 = findings, 2 = usage / read error.
 
+import { spawnSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -68,6 +74,20 @@ function denylist() {
     .filter((s) => s.length >= 3);
 }
 
+const DENY = denylist().map((s) => s.toLowerCase());
+
+/** Returns the list of finding kinds for one line of text. */
+function scanLine(line) {
+  if (line.includes(ALLOW_MARKER)) return [];
+  const kinds = [];
+  for (const rule of RULES) {
+    if (rule.re.test(line)) kinds.push(rule.kind);
+  }
+  const lower = line.toLowerCase();
+  if (DENY.some((d) => lower.includes(d))) kinds.push("PRIVACY_DENYLISTに登録された文字列");
+  return kinds;
+}
+
 async function* walk(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
@@ -82,41 +102,93 @@ async function* walk(dir) {
   }
 }
 
-async function main() {
-  const root = path.resolve(process.argv[2] ?? ".");
-  const deny = denylist().map((s) => s.toLowerCase());
+async function scanTree(root) {
   const findings = [];
   let fileCount = 0;
+  for await (const file of walk(root)) {
+    let text;
+    try {
+      text = await readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (text.includes("\u0000")) continue; // binary
+    fileCount += 1;
+    const rel = path.relative(root, file).split(path.sep).join("/");
+    text.split(/\r?\n/).forEach((line, i) => {
+      for (const kind of scanLine(line)) findings.push(`${rel}:${i + 1}: ${kind}`);
+    });
+  }
+  return { findings, unit: `${fileCount} ファイル` };
+}
 
-  try {
-    for await (const file of walk(root)) {
-      let text;
-      try {
-        text = await readFile(file, "utf8");
-      } catch {
-        continue;
+/** Scan only lines added by the commits selected by `revArgs` (git rev-list syntax). */
+function scanRange(revArgs) {
+  const result = spawnSync(
+    "git",
+    ["log", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=commit:%h", ...revArgs],
+    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `git log に失敗しました: ${(result.stderr ?? result.error?.message ?? "").trim()}`,
+    );
+  }
+
+  const findings = [];
+  const seen = new Set();
+  let commit = "";
+  let file = "";
+  let newLine = 0;
+  let commitCount = 0;
+
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.startsWith("commit:")) {
+      commit = line.slice("commit:".length);
+      commitCount += 1;
+    } else if (line.startsWith("+++ ")) {
+      const name = line.slice(4);
+      file = name === "/dev/null" ? "" : name.replace(/^b\//, "");
+    } else if (line.startsWith("@@")) {
+      const m = /\+(\d+)(?:,\d+)?/.exec(line);
+      newLine = m ? Number.parseInt(m[1], 10) : 0;
+    } else if (line.startsWith("+") && file && !BINARY_EXT.has(path.extname(file).toLowerCase())) {
+      if (!SKIP_FILES.has(path.basename(file))) {
+        for (const kind of scanLine(line.slice(1))) {
+          const key = `${file}:${newLine}:${kind}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            findings.push(`${file}:${newLine}: ${kind} (コミット ${commit})`);
+          }
+        }
       }
-      if (text.includes("\u0000")) continue; // binary
-      fileCount += 1;
-      const rel = path.relative(root, file).split(path.sep).join("/");
-      const lines = text.split(/\r?\n/);
-      lines.forEach((line, i) => {
-        if (line.includes(ALLOW_MARKER)) return;
-        for (const rule of RULES) {
-          if (rule.re.test(line)) findings.push(`${rel}:${i + 1}: ${rule.kind}`);
-        }
-        const lower = line.toLowerCase();
-        if (deny.some((d) => lower.includes(d))) {
-          findings.push(`${rel}:${i + 1}: PRIVACY_DENYLISTに登録された文字列`);
-        }
-      });
+      newLine += 1;
+    }
+  }
+  return { findings, unit: `${commitCount} コミットの追加行` };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  let outcome;
+  try {
+    if (args[0] === "--range") {
+      if (args.length < 2) {
+        console.error("[check-personal-info] --range にはgitのリビジョン指定が必要です。");
+        process.exitCode = 2;
+        return;
+      }
+      outcome = scanRange(args.slice(1));
+    } else {
+      outcome = await scanTree(path.resolve(args[0] ?? "."));
     }
   } catch (error) {
-    console.error(`[check-personal-info] 読み込みに失敗しました: ${error.message}`);
+    console.error(`[check-personal-info] 検査に失敗しました: ${error.message}`);
     process.exitCode = 2;
     return;
   }
 
+  const { findings, unit } = outcome;
   if (findings.length > 0) {
     for (const f of findings) console.error(`[check-personal-info] ${f}`);
     console.error(
@@ -125,7 +197,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  console.log(`[check-personal-info] OK: ${fileCount} ファイルを検査し、指摘はありませんでした。`);
+  console.log(`[check-personal-info] OK: ${unit}を検査し、指摘はありませんでした。`);
 }
 
 await main();

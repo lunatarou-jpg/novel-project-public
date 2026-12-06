@@ -1,0 +1,4 @@
+#!/bin/sh
+# Push is allowed only when every check passes. Do not bypass with --no-verify.
+# Enable once per clone: git config core.hooksPath .githooks
+exec node scripts/pre-push-check.mjs "$1"
