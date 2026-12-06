@@ -1,0 +1,17 @@
+# betterleaks configuration (gitleaks-compatible format).
+# Use the built-in default rules and only exclude generated / vendored paths.
+title = "betterleaks config"
+minVersion = "1.9.0"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Generated or third-party files"
+paths = [
+  '''(^|[\\/])node_modules[\\/]''',
+  '''(^|[\\/])\.git[\\/]''',
+  '''(^|[\\/])\.cache[\\/]''',
+  '''(^|[\\/])\.pnpm-store[\\/]''',
+  '''(^|[\\/])pnpm-lock\.yaml$''',
+]
