@@ -4,8 +4,9 @@
 // Checks (run against the commits that are about to be pushed, not the working tree,
 // except lint which runs on the working tree like CI does):
 //   1. personal information in the lines added by those commits
-//   2. secrets in those commits (betterleaks)
-//   3. lint (only when package.json exists)
+//   2. author / committer e-mail addresses of those commits (must be GitHub noreply)
+//   3. secrets in those commits (betterleaks)
+//   4. lint (only when package.json exists)
 //
 // Wired up by lefthook (pre-push) or by .githooks/pre-push. Git passes the ref
 // updates on stdin and the remote name as the first argument.
@@ -81,6 +82,12 @@ function main() {
       run("個人情報の検査（pushするコミットの追加行）", process.execPath, [
         "scripts/check-personal-info.mjs",
         "--range",
+        ...range,
+      ]) && ok;
+    ok =
+      run("コミットの作成者・コミッターのメールアドレス（noreplyか）", process.execPath, [
+        "scripts/check-personal-info.mjs",
+        "--identities",
         ...range,
       ]) && ok;
     ok =

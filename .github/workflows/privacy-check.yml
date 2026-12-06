@@ -38,5 +38,14 @@ jobs:
         env:
           PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
 
+      # Commits that a pull request adds must be authored with a GitHub noreply
+      # address. (Only the PR's own commits are checked: history that is already
+      # public cannot be rewritten by this check.)
+      - name: Commit author e-mail check (pull request commits)
+        if: github.event_name == 'pull_request'
+        run: >
+          node scripts/check-personal-info.mjs --identities
+          "origin/${{ github.base_ref }}..HEAD"
+
       - name: Secret scan (git history)
         run: node scripts/betterleaks.mjs history

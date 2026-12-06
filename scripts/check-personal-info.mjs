@@ -168,10 +168,53 @@ function scanRange(revArgs) {
   return { findings, unit: `${commitCount} コミットの追加行` };
 }
 
+const NOREPLY = /@users\.noreply\.github\.com$|^noreply@github\.com$/;
+
+/**
+ * Author / committer e-mail addresses of the selected commits must be GitHub noreply
+ * addresses. The diff scan cannot see them, and a squash merge made on GitHub uses the
+ * merging account's default e-mail address as the author.
+ */
+function scanIdentities(revArgs) {
+  const result = spawnSync("git", ["log", "--format=%h %ae %ce", ...revArgs], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `git log に失敗しました: ${(result.stderr ?? result.error?.message ?? "").trim()}`,
+    );
+  }
+  const findings = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [sha, author, committer] = line.trim().split(/\s+/);
+    if (author && !NOREPLY.test(author))
+      findings.push(`コミット ${sha}: 作成者のメールアドレスがnoreplyではありません`);
+    if (committer && !NOREPLY.test(committer))
+      findings.push(`コミット ${sha}: コミッターのメールアドレスがnoreplyではありません`);
+  }
+  return findings;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   let outcome;
   try {
+    if (args[0] === "--identities") {
+      // Check commit author/committer e-mail addresses only (no diff scan).
+      const findings = scanIdentities(args.slice(1));
+      if (findings.length > 0) {
+        for (const f of findings) console.error(`[check-personal-info] ${f}`);
+        console.error(
+          `[check-personal-info] ${findings.length} 件の指摘があります（値は表示しません）。`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      console.log("[check-personal-info] OK: コミットの作成者・コミッターはすべてnoreplyです。");
+      return;
+    }
     if (args[0] === "--range") {
       if (args.length < 2) {
         console.error("[check-personal-info] --range にはgitのリビジョン指定が必要です。");
